@@ -3,6 +3,7 @@ use std::{fmt, rc::Rc};
 
 use crate::error::Result;
 use ort::session::builder::SessionBuilder;
+use ort::environment::Environment;
 
 // Hardware acceleration options. CPU is default and most reliable.
 // GPU providers (CUDA, TensorRT, MIGraphX) offer 5-10x speedup but require specific hardware.
@@ -33,6 +34,8 @@ pub enum ExecutionProvider {
     WebGPU,
     #[cfg(feature = "nnapi")]
     NNAPI,
+    #[cfg(feature = "nvrtx")]
+    NVRTX,
 }
 
 #[derive(Clone)]
@@ -45,6 +48,7 @@ pub struct ModelConfig {
     /// recompiling the ONNX-to-CoreML conversion on each session load (~5s).
     /// Only used when execution_provider is CoreML.
     pub coreml_cache_dir: Option<PathBuf>,
+    pub ep_options: Vec<(String, String)>,
 }
 
 impl fmt::Debug for ModelConfig {
@@ -74,6 +78,7 @@ impl Default for ModelConfig {
             inter_threads: 1,
             configure: None,
             coreml_cache_dir: None,
+            ep_options: Vec::new(),
         }
     }
 }
@@ -96,6 +101,11 @@ impl ModelConfig {
     pub fn with_inter_threads(mut self, threads: usize) -> Self {
         self.inter_threads = threads;
         self
+    }
+
+    pub fn with_ep_option(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
+    self.ep_options.push((key.into(), value.into()));
+    self
     }
 
     pub fn with_custom_configure(
@@ -125,7 +135,8 @@ impl ModelConfig {
             feature = "migraphx",
             feature = "openvino",
             feature = "webgpu",
-            feature = "nnapi"
+            feature = "nnapi",
+            feature = "nvrtx"
         ))]
         use ort::ep::CPU as CPUExecutionProvider;
         use ort::session::builder::GraphOptimizationLevel;
@@ -194,6 +205,36 @@ impl ModelConfig {
                 ort::ep::NNAPI::default().build(),
                 CPUExecutionProvider::default().build().error_on_failure(),
             ])?,
+
+            // #[cfg(feature = "nvrtx")]
+            // ExecutionProvider::NVRTX => builder.with_execution_providers([
+            //     ort::ep::NVRTX::default().build(),
+            //     CPUExecutionProvider::default().build().error_on_failure(),
+            // ])?,
+
+            // #[cfg(feature = "nvrtx")]
+            // ExecutionProvider::NVRTX => builder.with_auto_device(AutoDevicePolicy::PreferGPU)?,
+
+            #[cfg(feature = "nvrtx")]            
+            ExecutionProvider::NVRTX => {
+            let env = Environment::current()?;
+            let nvrtx_devices: Vec<_> = env.devices()
+                .filter(|d| d.ep().map_or(false, |ep| ep.contains("NvTensorRTRTX")))
+                .collect();
+
+            let prefixed_options: Vec<(String, String)> = self.ep_options.iter()
+                .map(|(k, v)| (format!("NvTensorRTRTXExecutionProvider.{k}"), v.clone()))
+                .collect();
+
+            let options_ref: Option<&[(String, String)]> = if prefixed_options.is_empty() {
+                None
+            } else {
+                Some(&prefixed_options)
+            };
+
+            builder.with_devices(nvrtx_devices.into_iter(), options_ref)?
+        }
+
         };
 
         if let Some(configure) = self.configure.as_ref() {

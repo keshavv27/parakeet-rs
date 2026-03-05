@@ -33,9 +33,15 @@ impl From<std::io::Error> for Error {
     }
 }
 
-impl From<ort::Error> for Error {
-    fn from(e: ort::Error) -> Self {
-        Error::Ort(e)
+// impl From<ort::Error> for Error {
+//     fn from(e: ort::Error) -> Self {
+//         Error::Ort(e)
+//     }
+// }
+
+impl<T> From<ort::Error<T>> for Error {
+    fn from(e: ort::Error<T>) -> Self {
+        Error::Ort(ort::Error::new_with_code(e.code(), e.message()))
     }
 }
 

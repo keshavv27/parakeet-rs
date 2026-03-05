@@ -16,11 +16,13 @@ Otherwise you will likely get a error like:
 "Error: Ort(Error { code: RuntimeException, msg: "Non-zero status code returned while running Add node. Name:'/layers.0/self_attn/Add_2' Status Message: /Users/runner/work/ort-artifacts/ort-artifacts/onnxruntime/onnxruntime/core/providers/cpu/math/element_wise_ops.h:540 void onnxruntime::BroadcastIterator::Init(ptrdiff_t, ptrdiff_t) axis == 1 || axis == largest was false. })"
 */
 
-use parakeet_rs::{Parakeet, ParakeetTDT, TimestampMode, Transcriber};
+use parakeet_rs::{ExecutionConfig, ExecutionProvider,Parakeet, ParakeetTDT, TimestampMode, Transcriber};
 use std::env;
 use std::time::Instant;
+use ort::environment::Environment;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    tracing_subscriber::fmt::init();
     let start_time = Instant::now();
     let args: Vec<String> = env::args().collect();
     let audio_path = if args.len() > 1 {
@@ -30,6 +32,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     let use_tdt = args.len() > 2 && args[2] == "tdt";
+
+    // Parse EP from args[3], DLL path from args[4]
+    let ep = if args.len() > 3 {
+        match args[3].as_str() {
+            #[cfg(feature = "nvrtx")]
+            "nvrtx" => {
+                let dll_path = args.get(4).expect(
+                    "nvrtx requires EP DLL path as 5th argument, e.g.: cargo run --example raw -- jfk.wav tdt nvrtx /path/to/onnxruntime_providers_nv_tensorrt_rtx.dll"
+                );
+                let ort_env = Environment::current()?;
+                ort_env.register_ep_library("NvTensorRTRTXExecutionProvider", dll_path)?;
+                ExecutionProvider::NVRTX
+            }
+            _ => ExecutionProvider::Cpu,
+        }
+    } else {
+        ExecutionProvider::Cpu
+    };
+
+    let config = ExecutionConfig::new().with_execution_provider(ep)
+    /*.with_ep_option("nv_runtime_cache_path","./runtime_cache")*/;
+
 
     // Load audio manually using hound (or any other audio library)
     // remember if you use raw audio API, you need to handle audio preprocessing yourself!
@@ -51,7 +75,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     if use_tdt {
         println!("Loading TDT model...");
-        let mut parakeet = ParakeetTDT::from_pretrained("./tdt", None)?;
+        let mut parakeet = ParakeetTDT::from_pretrained("./tdt", Some(config))?;
 
         // Use transcribe_samples() with raw parameters and timestamp mode
         let result = parakeet.transcribe_samples(
